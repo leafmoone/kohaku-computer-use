@@ -28,6 +28,7 @@ const SETTINGS_NAV_SELECTOR = '[data-section="ext:kohaku-computer-use/preference
 const POPOVER_ESTIMATED_HEIGHT = 380
 const POPOVER_WIDTH = 344
 const VIEWPORT_MARGIN = 12
+const DOCK_VISIBILITY_ATTRS = ["style", "class", "hidden", "aria-hidden", "data-collapsed"]
 
 function isElementHidden(el) {
   let cur = el
@@ -190,8 +191,11 @@ export default defineComponent({
     const popoverBox = ref({ left: 16, top: 16, width: POPOVER_WIDTH })
 
     let slotHost = null
+    let isMounted = false
     let domObserver = null
-    let syncScheduled = false
+    const observedEntries = new Map()
+    let syncFrameId = null
+    let syncUsingRaf = false
     let lastInteractedEl = null
 
     const currentStatus = computed(() => store.state.status)
@@ -292,6 +296,102 @@ export default defineComponent({
       )
     }
 
+    function clearSyncSchedule() {
+      if (syncFrameId === null) return
+      if (syncUsingRaf && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(syncFrameId)
+      } else {
+        clearTimeout(syncFrameId)
+      }
+      syncFrameId = null
+      syncUsingRaf = false
+    }
+
+    function buildObserverPlan(mountedCapsule) {
+      const plan = new Map()
+      if (typeof document === "undefined" || !document.body) return plan
+
+      if (mountedCapsule && mountedCapsule.isConnected !== false) {
+        plan.set(mountedCapsule, {
+          tag: "capsule",
+          options: { childList: true, subtree: false },
+        })
+        let cursor = mountedCapsule.parentElement
+        while (cursor && cursor.nodeType === 1 && cursor !== document.documentElement) {
+          if (cursor === document.body) {
+            plan.set(cursor, {
+              tag: "body-shallow",
+              options: { childList: true, subtree: false },
+            })
+            break
+          }
+          plan.set(cursor, {
+            tag: "ancestor",
+            options: {
+              childList: true,
+              attributes: true,
+              attributeFilter: DOCK_VISIBILITY_ATTRS,
+              subtree: false,
+            },
+          })
+          cursor = cursor.parentElement
+        }
+        return plan
+      }
+
+      plan.set(document.body, {
+        tag: "body-wait",
+        options: { childList: true, subtree: true },
+      })
+      if (typeof document.querySelectorAll === "function") {
+        const hiddenDocks = [...document.querySelectorAll('[data-test="v2-dock"]')]
+        for (const dockEl of hiddenDocks) {
+          let cursor = dockEl
+          while (
+            cursor &&
+            cursor.nodeType === 1 &&
+            cursor !== document.body &&
+            cursor !== document.documentElement
+          ) {
+            if (!plan.has(cursor)) {
+              plan.set(cursor, {
+                tag: "hidden-ancestor",
+                options: {
+                  attributes: true,
+                  attributeFilter: DOCK_VISIBILITY_ATTRS,
+                  subtree: false,
+                },
+              })
+            }
+            cursor = cursor.parentElement
+          }
+        }
+      }
+      return plan
+    }
+
+    function configureDomObserver(mountedCapsule) {
+      if (!isMounted || !domObserver) return
+      const plan = buildObserverPlan(mountedCapsule)
+      let unchanged = observedEntries.size === plan.size
+      if (unchanged) {
+        for (const [node, entry] of plan.entries()) {
+          if (observedEntries.get(node) !== entry.tag) {
+            unchanged = false
+            break
+          }
+        }
+      }
+      if (unchanged) return
+
+      domObserver.disconnect()
+      observedEntries.clear()
+      for (const [node, entry] of plan.entries()) {
+        domObserver.observe(node, entry.options)
+        observedEntries.set(node, entry.tag)
+      }
+    }
+
     function syncDockAndLabels() {
       if (typeof document === "undefined") return
       if (document.querySelector(SETTINGS_NAV_SELECTOR)) {
@@ -308,6 +408,7 @@ export default defineComponent({
         if (store.state.popoverOpen && popoverAnchor.value === "dock") {
           store.setPopoverOpen(false)
         }
+        configureDomObserver(null)
         return
       }
       const host = ensureSlotHost()
@@ -317,18 +418,32 @@ export default defineComponent({
       if (dockTarget.value !== host) {
         dockTarget.value = host
       }
+      configureDomObserver(
+        host && host.parentElement === capsuleEl ? capsuleEl : null,
+      )
       if (store.state.popoverOpen) {
         void nextTick().then(updatePopoverPlacement)
       }
     }
 
     function scheduleSync() {
-      if (syncScheduled) return
-      syncScheduled = true
-      queueMicrotask(() => {
-        syncScheduled = false
-        syncDockAndLabels()
-      })
+      if (!isMounted || syncFrameId !== null) return
+      if (typeof requestAnimationFrame === "function") {
+        syncUsingRaf = true
+        syncFrameId = requestAnimationFrame(() => {
+          syncFrameId = null
+          syncUsingRaf = false
+          if (!isMounted) return
+          syncDockAndLabels()
+        })
+      } else {
+        syncUsingRaf = false
+        syncFrameId = setTimeout(() => {
+          syncFrameId = null
+          if (!isMounted) return
+          syncDockAndLabels()
+        }, 0)
+      }
     }
 
     function onDockBtnClick(event) {
@@ -363,11 +478,23 @@ export default defineComponent({
       }
     }
 
+    function shouldSyncOnInteraction() {
+      if (!slotHost || !slotHost.parentElement || slotHost.isConnected === false) {
+        return true
+      }
+      if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+        return document.querySelectorAll('[data-test="v2-dock"]').length > 1
+      }
+      return false
+    }
+
     function onDocumentPointerDown(event) {
       const target = event ? event.target : null
       if (target && target.nodeType === 1) {
         lastInteractedEl = target
-        scheduleSync()
+        if (shouldSyncOnInteraction()) {
+          scheduleSync()
+        }
       }
       if (!store.state.popoverOpen) return
       if (popoverRef.value && target && popoverRef.value.contains(target)) return
@@ -380,7 +507,9 @@ export default defineComponent({
       const target = event ? event.target : null
       if (target && target.nodeType === 1) {
         lastInteractedEl = target
-        scheduleSync()
+        if (shouldSyncOnInteraction()) {
+          scheduleSync()
+        }
       }
     }
 
@@ -420,25 +549,24 @@ export default defineComponent({
     )
 
     onMounted(() => {
-      syncDockAndLabels()
+      isMounted = true
       if (typeof MutationObserver !== "undefined" && typeof document !== "undefined" && document.body) {
         domObserver = new MutationObserver((mutations) => {
           if (
             slotHost &&
             mutations.length > 0 &&
-            mutations.every((m) => slotHost.contains(m.target))
+            mutations.every(
+              (m) =>
+                slotHost.contains(m.target) ||
+                (popoverRef.value && popoverRef.value.contains(m.target)),
+            )
           ) {
             return
           }
           scheduleSync()
         })
-        domObserver.observe(document.body, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ["style", "class", "hidden", "aria-hidden", "data-collapsed"],
-        })
       }
+      syncDockAndLabels()
       if (typeof document !== "undefined") {
         document.addEventListener("pointerdown", onDocumentPointerDown, true)
         document.addEventListener("focusin", onDocumentFocusIn, true)
@@ -451,6 +579,8 @@ export default defineComponent({
     })
 
     onBeforeUnmount(() => {
+      isMounted = false
+      clearSyncSchedule()
       stopWorkWatch()
       stopLocaleWatch()
       stopPopoverWatch()
@@ -458,6 +588,7 @@ export default defineComponent({
         domObserver.disconnect()
         domObserver = null
       }
+      observedEntries.clear()
       if (typeof document !== "undefined") {
         document.removeEventListener("pointerdown", onDocumentPointerDown, true)
         document.removeEventListener("focusin", onDocumentFocusIn, true)
@@ -469,6 +600,11 @@ export default defineComponent({
       }
       store.setPopoverOpen(false)
       dockTarget.value = null
+      dockBtnRef.value = null
+      safetyPillRef.value = null
+      pillTriggerRef.value = null
+      popoverRef.value = null
+      lastInteractedEl = null
       if (slotHost && slotHost.parentElement) {
         slotHost.remove()
       }

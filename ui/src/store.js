@@ -586,6 +586,9 @@ export function createCuStore(kt) {
     void fetchStatus({ silent: true })
     void fetchRoots({ silent: true })
     void fetchStates({ silent: true })
+    if (state.models.length === 0 && !state.loadingModels) {
+      void fetchModels({ silent: true })
+    }
   }
 
   function leaveDeck() {
@@ -597,6 +600,9 @@ export function createCuStore(kt) {
     state.settingsOpenCount += 1
     reconcilePolling()
     void fetchStatus({ silent: true })
+    if (state.models.length === 0 && !state.loadingModels) {
+      void fetchModels({ silent: true })
+    }
   }
 
   function leaveSettings() {
@@ -710,9 +716,6 @@ export function createCuStore(kt) {
       } catch (_err) {
         // Ignore preference hydration errors on startup.
       }
-    }
-    if (!state.disposed) {
-      void fetchModels({ silent: true })
     }
   }
 
