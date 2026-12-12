@@ -334,6 +334,27 @@ class Native:
         inputs = (Input * len(events))(*events)
         sent = self.send_input(len(inputs), inputs, c.sizeof(Input))
         if sent != len(inputs):
+            pending = {}
+            for event in inputs[:sent]:
+                if event.kind == 1:
+                    key = event.keyboard
+                    identity = (1, key.vk, key.scan, key.flags & ~2)
+                    if key.flags & 2:
+                        pending.pop(identity, None)
+                    else:
+                        pending[identity] = Input(kind=1, keyboard=KeyboardInput(key.vk, key.scan, key.flags | 2, 0, 0))
+                elif event.kind == 0:
+                    flag = event.mouse.flags
+                    if flag in (2, 8):
+                        pending[0, flag] = Input(kind=0, mouse=MouseInput(0, 0, 0, flag << 1, 0, 0))
+                    elif flag in (4, 16):
+                        pending.pop((0, flag >> 1), None)
+            if pending:
+                releases = (Input * len(pending))(*reversed(pending.values()))
+                try:
+                    self.send_input(len(releases), releases, c.sizeof(Input))
+                except OSError as exc:
+                    raise WorkerError('sendinput_partial_or_blocked') from exc
             raise WorkerError('sendinput_partial_or_blocked')
 
     def chord(self, chord):
@@ -550,14 +571,16 @@ class Automation:
     def describe(self, element, index, depth, truncated):
         rect = element.CurrentBoundingRectangle
         password = bool(element.CurrentIsPassword)
-        capabilities = [name for name in PATTERNS if name != 'legacy' and self.pattern(element, name)]
+        patterns = {name: self.pattern(element, name) for name in PATTERNS if name != 'legacy'}
+        capabilities = [name for name, interface in patterns.items() if interface]
         if 'invoke' not in capabilities and self.pattern(element, 'legacy'):
             capabilities.append('invoke')
         value = ''
-        if not password and 'value' in capabilities:
-            value = self.pattern(element, 'value').CurrentValue or ''
-        elif not password and 'text' in capabilities:
-            value = self.pattern(element, 'text').DocumentRange.GetText(240) or ''
+        if not password and (interface := patterns.get('value')):
+            value = interface.CurrentValue or ''
+        elif not password and (interface := patterns.get('text')):
+            document = interface.DocumentRange
+            value = (document.GetText(240) or '') if document else ''
         return {'ref': f'@e{index}', 'role': self.label(element), 'name': (element.CurrentName or '')[:240],
                 'automation_id': (element.CurrentAutomationId or '')[:256], 'value_preview': value[:240],
                 'rect': make_rect(rect.left, rect.top, rect.right, rect.bottom), 'image_rect': None,

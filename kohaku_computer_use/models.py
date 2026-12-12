@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
+DELEGATE_MODEL = 'computer_use.delegate_model'
+
 Mode = Literal['locked', 'read_only', 'confirm', 'armed']
 Reasoning = Literal['inherit', 'minimal', 'low', 'medium', 'high']
 RootKind = Literal['window', 'dialog', 'menu', 'popover', 'cdp']

@@ -36,8 +36,10 @@ export function createCuStore(kt) {
     roots: [],
     states: [],
     audit: [],
-    selectedStateId: null,
     selectedState: null,
+    get selectedStateId() {
+      return this.selectedState?.state_id ?? null
+    },
     selectedElementRef: null,
     hoveredElementRef: null,
     popoverOpen: false,
@@ -64,6 +66,9 @@ export function createCuStore(kt) {
   let workDebounceTimer = null
   let pollInFlight = false
   let statusRequestSeq = 0
+  let selectStateSeq = 0
+  let selectionPending = false
+  let statesInFlight = null
   let policyWriteCount = 0
   let panicEpoch = 0
   let userMutatedPolicy = false
@@ -138,6 +143,7 @@ export function createCuStore(kt) {
     }
     reconcilePolling()
     if (
+      !opts.skipStates &&
       (state.deckOpenCount > 0 || state.popoverOpen) &&
       !state.loadingObserve &&
       !state.loadingStates &&
@@ -162,7 +168,7 @@ export function createCuStore(kt) {
       if (state.disposed || reqSeq < statusRequestSeq) {
         return { ok: true, data: resp.data }
       }
-      applyStatus(resp.data, { clearError: !opts.silent })
+      applyStatus(resp.data, { clearError: !opts.silent, skipStates: opts.skipStates })
       return { ok: true, data: resp.data }
     } catch (err) {
       const msg = extractApiError(err, "GET /status")
@@ -388,45 +394,64 @@ export function createCuStore(kt) {
     }
   }
 
+  function displayState(detail) {
+    if (!detail || detail.state_id !== state.selectedStateId) {
+      state.selectedElementRef = null
+      state.hoveredElementRef = null
+    } else if (state.selectedElementRef && !detail.elements?.some((el) => el.ref === state.selectedElementRef)) {
+      state.selectedElementRef = null
+    }
+    state.selectedState = detail
+  }
+
   async function selectState(stateId, options) {
     const opts = options && typeof options === "object" ? options : {}
     if (state.disposed) return { ok: false, error: "Store disposed" }
+    const reqSeq = ++selectStateSeq
+    selectionPending = Boolean(stateId)
     if (!stateId) {
-      state.selectedStateId = null
-      state.selectedState = null
-      state.selectedElementRef = null
+      displayState(null)
       return { ok: true, data: null }
     }
     const targetId = String(stateId)
-    state.selectedStateId = targetId
     try {
       const resp = await kt.api.get(`/state/${encodeURIComponent(targetId)}`)
-      if (state.disposed || state.selectedStateId !== targetId) {
+      if (state.disposed || reqSeq !== selectStateSeq) {
         return { ok: true, data: resp.data }
       }
-      state.selectedState = resp.data
-      if (state.selectedElementRef) {
-        const exists = Array.isArray(resp.data && resp.data.elements)
-          ? resp.data.elements.some((el) => el.ref === state.selectedElementRef)
-          : false
-        if (!exists) state.selectedElementRef = null
+      if (resp.data?.state_id !== targetId) {
+        throw new Error(`Expected state ${targetId}, received ${resp.data?.state_id}`)
       }
+      displayState(resp.data)
       if (!opts.silent) state.error = ""
       return { ok: true, data: resp.data }
     } catch (err) {
       const msg = extractApiError(err, `GET /state/${targetId}`)
-      if (!state.disposed) {
+      if (!state.disposed && reqSeq === selectStateSeq) {
         state.error = msg
         if (!opts.silent) notify(msg, "error")
       }
       return { ok: false, error: msg }
+    } finally {
+      if (reqSeq === selectStateSeq) selectionPending = false
     }
   }
 
-  async function fetchStates(options) {
-    const opts = options && typeof options === "object" ? options : {}
-    if (state.disposed) return { ok: false, error: "Store disposed" }
+  function fetchStates(options) {
+    if (state.disposed) return Promise.resolve({ ok: false, error: "Store disposed" })
+    if (statesInFlight) return statesInFlight
     state.loadingStates = true
+    statesInFlight = loadStates(options).finally(() => {
+      statesInFlight = null
+      state.loadingStates = false
+    })
+    return statesInFlight
+  }
+
+  async function loadStates(options) {
+    const opts = options && typeof options === "object" ? options : {}
+    // A list refresh must not take over a selection in progress or started later.
+    const selectionAtStart = selectionPending ? null : selectStateSeq
     try {
       const resp = await kt.api.get("/states")
       if (state.disposed) return { ok: true, data: resp.data }
@@ -438,12 +463,11 @@ export function createCuStore(kt) {
         : []
       state.states = statesList
       state.audit = auditList
+      if (selectionAtStart !== selectStateSeq) return { ok: true, data: resp.data }
       if (!opts.silent) state.error = ""
 
       if (statesList.length === 0) {
-        state.selectedStateId = null
-        state.selectedState = null
-        state.selectedElementRef = null
+        displayState(null)
       } else {
         const currentSummary = state.selectedStateId
           ? statesList.find((item) => item.state_id === state.selectedStateId)
@@ -463,13 +487,11 @@ export function createCuStore(kt) {
       return { ok: true, data: resp.data }
     } catch (err) {
       const msg = extractApiError(err, "GET /states")
-      if (!state.disposed) {
+      if (!state.disposed && selectionAtStart === selectStateSeq) {
         state.error = msg
         if (!opts.silent) notify(msg, "error")
       }
       return { ok: false, error: msg }
-    } finally {
-      state.loadingStates = false
     }
   }
 
@@ -487,26 +509,37 @@ export function createCuStore(kt) {
     if (matchedRoot && matchedRoot.kind !== "cdp" && Number(matchedRoot.hwnd) > 0) {
       payload.hwnd = Number(matchedRoot.hwnd)
     }
+    const reqSeq = ++selectStateSeq
+    selectionPending = true
     state.loadingObserve = true
     try {
       const resp = await kt.api.post("/observe", payload)
       if (state.disposed) return { ok: true, data: resp.data }
-      state.selectedState = resp.data
-      state.selectedStateId = resp.data ? resp.data.state_id : null
-      state.selectedElementRef = null
-      state.error = ""
+      if (reqSeq === selectStateSeq) {
+        displayState(resp.data)
+        selectionPending = false
+        state.error = ""
+      }
+      // A request started before the observation cannot include its new state.
+      if (statesInFlight) await statesInFlight
       await Promise.all([fetchStatus({ silent: true }), fetchStates({ silent: true })])
       return { ok: true, data: resp.data }
     } catch (err) {
       const msg = extractApiError(err, "POST /observe")
-      if (!state.disposed) {
+      if (!state.disposed && reqSeq === selectStateSeq) {
         state.error = msg
         notify(msg, "error")
       }
       return { ok: false, error: msg }
     } finally {
+      if (reqSeq === selectStateSeq) selectionPending = false
       state.loadingObserve = false
     }
+  }
+
+  async function refreshDeck() {
+    await fetchStatus({ silent: true, skipStates: state.deckOpenCount > 0 })
+    if (state.deckOpenCount > 0) await fetchStates({ silent: true })
   }
 
   async function pollTick() {
@@ -514,10 +547,7 @@ export function createCuStore(kt) {
     if (typeof document !== "undefined" && document.hidden) return
     pollInFlight = true
     try {
-      await fetchStatus({ silent: true })
-      if (!state.disposed && state.deckOpenCount > 0) {
-        await fetchStates({ silent: true })
-      }
+      await refreshDeck()
     } finally {
       pollInFlight = false
     }
@@ -531,10 +561,7 @@ export function createCuStore(kt) {
     workDebounceTimer = setTimeout(() => {
       workDebounceTimer = null
       if (state.disposed) return
-      void fetchStatus({ silent: true })
-      if (state.deckOpenCount > 0) {
-        void fetchStates({ silent: true })
-      }
+      void refreshDeck()
     }, WORK_DEBOUNCE_MS)
   }
 
@@ -631,10 +658,7 @@ export function createCuStore(kt) {
 
   function onFocusWake() {
     if (state.disposed) return
-    void fetchStatus({ silent: true })
-    if (state.deckOpenCount > 0) {
-      void fetchStates({ silent: true })
-    }
+    void refreshDeck()
   }
 
   function onVisibilityWake() {

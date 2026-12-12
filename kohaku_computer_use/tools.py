@@ -21,9 +21,8 @@ from kohakuterrarium.modules.tool.base import (
 from kohakuterrarium.modules.tool.media_policy import MediaPolicy
 
 from .broker import BROKER, BrokerError, actor_for
-from .delegate import DELEGATE_MODEL, run_delegate
 from .formatters import action_text, outline, roots_text
-from .models import ActionName, StateDetail, parse_chord
+from .models import DELEGATE_MODEL, ActionName, StateDetail, parse_chord
 
 
 def schema(properties: dict, required: list[str]) -> dict:
@@ -307,6 +306,8 @@ class ComputerUseTool(BaseTool):
                 raise BrokerError(422, 'invalid_approval_token', 'blocked')
             validated = validate_args(self.tool_name, values)
             if self.tool_name == 'cu_delegate':
+                from .delegate import run_delegate
+
                 return await run_delegate(BROKER, context, validated['task'], validated.get('max_steps', 6))
             return await asyncio.to_thread(self._run, validated, context, token)
         except BrokerError as exc:

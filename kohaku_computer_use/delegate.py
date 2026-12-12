@@ -17,8 +17,8 @@ from kohakuterrarium.modules.subagent.model_resolve import (
 from kohakuterrarium.modules.tool.base import ToolContext, ToolResult
 
 from .broker import DELEGATE_CANCEL, BrokerError, DesktopBroker, actor_for
+from .models import DELEGATE_MODEL
 
-DELEGATE_MODEL = 'computer_use.delegate_model'
 SYSTEM_PROMPT = (
     'You are a desktop operator. Do only the requested GUI task. '
     'Start with cu_observe(query=...) for windows or cu_observe(url=...) for browser pages. '

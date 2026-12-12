@@ -93,7 +93,7 @@ export default defineComponent({
     })
 
     const stopStateWatch = watch(
-      () => (selectedState.value ? selectedState.value.state_id : ""),
+      () => store.state.selectedStateId,
       () => {
         imageLoadFailed.value = false
       },
@@ -558,6 +558,7 @@ export default defineComponent({
                   h(
                     "div",
                     {
+                      key: detail.state_id,
                       class: "kcu-stage-canvas",
                       "data-test": "kcu-stage-canvas",
                       style: {
@@ -571,10 +572,10 @@ export default defineComponent({
                         src: frameUrl.value,
                         alt: detail.title || detail.state_id,
                         onError: () => {
-                          imageLoadFailed.value = true
+                          if (detail.state_id === store.state.selectedStateId) imageLoadFailed.value = true
                         },
                         onLoad: () => {
-                          imageLoadFailed.value = false
+                          if (detail.state_id === store.state.selectedStateId) imageLoadFailed.value = false
                         },
                       }),
                       h(
@@ -815,7 +816,7 @@ export default defineComponent({
             h("div", { class: "kcu-table-scroll" }, [
               filteredElements.value.length === 0
                 ? h("p", { class: "kcu-empty-inline" }, t("deck.noElements"))
-                : h("table", { class: "kcu-table", "data-test": "kcu-element-table" }, [
+                : h("table", { key: detail.state_id, class: "kcu-table", "data-test": "kcu-element-table" }, [
                     h("thead", null, [
                       h("tr", null, [
                         h("th", null, t("deck.colRef")),
