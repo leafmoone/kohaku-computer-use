@@ -2,22 +2,21 @@ import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } 
 import { useExtension, useHost } from "@kohakuterrarium/ui-sdk"
 import { useI18n } from "./i18n.js"
 import { getCuStore } from "./store.js"
+import { renderStagePane } from "./StagePane.js"
+import { renderInspectorPane } from "./InspectorPane.js"
 import {
   MODES,
   buildActionPointMarker,
   buildElementViewBoxPoints,
   filterElements,
-  formatCoordRect,
   formatDurationSeconds,
-  formatTimestamp,
   modeBadgeKey,
-  outcomeTone,
   statusTone,
 } from "./utils.js"
 
 function formatRootOptionLabel(root, t) {
   const dpiPct = Math.round((Number(root.dpi_scale) || 1) * 100)
-  const titleText = root.title ? String(root.title) : "(untitled)"
+  const titleText = root.title ? String(root.title) : t("deck.untitled")
   const tags = []
   if (root.kind === "cdp") tags.push(`[${t("deck.tagCdp")}]`)
   if (root.is_foreground) tags.push(`[${t("deck.tagForeground")}]`)
@@ -26,7 +25,7 @@ function formatRootOptionLabel(root, t) {
   if (root.denylisted) tags.push(`[${t("deck.tagDenylisted")}]`)
   const tagSuffix = tags.length > 0 ? ` ${tags.join(" ")}` : ""
   if (root.kind === "cdp") {
-    const cdpMeta = root.url ? String(root.url) : root.exe_name || "browser"
+    const cdpMeta = root.url ? String(root.url) : root.exe_name || t("deck.browser")
     return `${root.root_ref} · [CDP] ${titleText} · ${cdpMeta}${tagSuffix}`
   }
   return `${root.root_ref} · ${root.exe_name} · ${titleText} · ${dpiPct}%${tagSuffix}`
@@ -487,7 +486,7 @@ export default defineComponent({
                               t("deck.tagCdp"),
                             )
                           : null,
-                        h("span", { class: "kcu-root-chip-title" }, root.title || root.exe_name || "(untitled)"),
+                        h("span", { class: "kcu-root-chip-title" }, root.title || root.exe_name || t("deck.untitled")),
                       ].filter(Boolean)),
                       isCdp && root.url
                         ? h("span", { class: "kcu-root-chip-sub", "data-test": "kcu-root-url" }, root.url)
@@ -505,446 +504,18 @@ export default defineComponent({
       )
     }
 
-    function renderVisualPane() {
-      const detail = selectedState.value
-      const el = selectedElement.value
-
-      return h(
-        "section",
-        { class: "kcu-card kcu-visual-pane", "data-test": "kcu-deck-visual-pane" },
-        [
-          h("div", { class: "kcu-pane-head" }, [
-            h("h2", { class: "kcu-pane-title" }, t("deck.visualTitle")),
-            detail
-              ? h("div", { class: "kcu-pane-meta" }, [
-                  h("span", { class: "kcu-mono-chip" }, detail.state_id),
-                  h(
-                    "span",
-                    {
-                      class: detail.valid_for_act
-                        ? "kcu-badge kcu-state-armed"
-                        : "kcu-badge kcu-state-locked",
-                    },
-                    detail.valid_for_act ? t("deck.validForAct") : t("deck.staleState"),
-                  ),
-                ])
-              : null,
-          ]),
-          detail
-            ? h("div", { class: "kcu-state-subtitle" }, [
-                h(
-                  "span",
-                  { class: "kcu-state-title-text" },
-                  `${detail.exe_name || "browser"} — ${detail.title || "(untitled)"}${detail.url ? ` · ${detail.url}` : ""}`,
-                ),
-                h(
-                  "span",
-                  { class: "kcu-state-meta-text" },
-                  t("deck.stateMeta", {
-                    epoch: detail.epoch,
-                    count: detail.element_count,
-                    dpi: Math.round((Number(detail.dpi_scale) || 1) * 100),
-                  }),
-                ),
-              ])
-            : null,
-          !detail
-            ? h("div", { class: "kcu-empty-card" }, [
-                h("div", { class: "kcu-empty-title" }, t("deck.emptyStateTitle")),
-                h("p", { class: "kcu-empty-hint" }, t("deck.emptyStateHint")),
-              ])
-            : detail.has_image && detail.image_width > 0 && detail.image_height > 0
-              ? h("div", { class: "kcu-stage-wrap" }, [
-                  h(
-                    "div",
-                    {
-                      key: detail.state_id,
-                      class: "kcu-stage-canvas",
-                      "data-test": "kcu-stage-canvas",
-                      style: {
-                        aspectRatio: `${detail.image_width} / ${detail.image_height}`,
-                      },
-                    },
-                    [
-                      h("img", {
-                        class: "kcu-stage-img",
-                        "data-test": "kcu-stage-img",
-                        src: frameUrl.value,
-                        alt: detail.title || detail.state_id,
-                        onError: () => {
-                          if (detail.state_id === store.state.selectedStateId) imageLoadFailed.value = true
-                        },
-                        onLoad: () => {
-                          if (detail.state_id === store.state.selectedStateId) imageLoadFailed.value = false
-                        },
-                      }),
-                      h(
-                        "svg",
-                        {
-                          class: "kcu-stage-svg",
-                          "data-test": "kcu-stage-svg",
-                          viewBox: `0 0 ${detail.image_width} ${detail.image_height}`,
-                          preserveAspectRatio: "xMidYMid meet",
-                        },
-                        [
-                          ...svgBoxes.value.map((box) => {
-                            const isSelected = store.state.selectedElementRef === box.ref
-                            const isHovered = store.state.hoveredElementRef === box.ref
-                            const cls = [
-                              "kcu-svg-box",
-                              isSelected ? "is-selected" : "",
-                              isHovered ? "is-hovered" : "",
-                              box.focused ? "is-focused" : "",
-                              !box.enabled ? "is-disabled" : "",
-                            ]
-                              .filter(Boolean)
-                              .join(" ")
-                            const labelX = Math.min(box.x, Math.max(0, detail.image_width - 120))
-                            const labelY = box.y >= 20 ? box.y - 4 : Math.min(detail.image_height - 4, box.y + 16)
-                            return h(
-                              "g",
-                              {
-                                key: box.ref,
-                                class: "kcu-svg-box-group",
-                                "data-ref": box.ref,
-                                onMouseenter: () => store.setHoveredElement(box.ref),
-                                onMouseleave: () => store.setHoveredElement(null),
-                                onClick: (event) => {
-                                  if (event && typeof event.stopPropagation === "function") {
-                                    event.stopPropagation()
-                                  }
-                                  store.setSelectedElement(box.ref)
-                                },
-                              },
-                              [
-                                h("rect", {
-                                  class: cls,
-                                  x: box.x,
-                                  y: box.y,
-                                  width: box.width,
-                                  height: box.height,
-                                  "vector-effect": "non-scaling-stroke",
-                                }),
-                                isSelected || isHovered
-                                  ? h(
-                                      "text",
-                                      {
-                                        class: "kcu-svg-label",
-                                        x: labelX,
-                                        y: labelY,
-                                      },
-                                      `${box.ref} · ${box.role}`,
-                                    )
-                                  : null,
-                              ],
-                            )
-                          }),
-                          actionMarker.value
-                            ? h(
-                                "g",
-                                {
-                                  class: `kcu-svg-crosshair kcu-outcome-${outcomeTone(actionMarker.value.outcome)}`,
-                                  "data-test": "kcu-stage-crosshair",
-                                },
-                                [
-                                  h("line", {
-                                    x1: Math.max(0, actionMarker.value.x - 18),
-                                    y1: actionMarker.value.y,
-                                    x2: Math.min(detail.image_width, actionMarker.value.x + 18),
-                                    y2: actionMarker.value.y,
-                                    "vector-effect": "non-scaling-stroke",
-                                  }),
-                                  h("line", {
-                                    x1: actionMarker.value.x,
-                                    y1: Math.max(0, actionMarker.value.y - 18),
-                                    x2: actionMarker.value.x,
-                                    y2: Math.min(detail.image_height, actionMarker.value.y + 18),
-                                    "vector-effect": "non-scaling-stroke",
-                                  }),
-                                  h("circle", {
-                                    cx: actionMarker.value.x,
-                                    cy: actionMarker.value.y,
-                                    r: "11",
-                                    fill: "none",
-                                    "vector-effect": "non-scaling-stroke",
-                                  }),
-                                  h("circle", {
-                                    class: "kcu-crosshair-dot",
-                                    cx: actionMarker.value.x,
-                                    cy: actionMarker.value.y,
-                                    r: "3.5",
-                                  }),
-                                  h(
-                                    "text",
-                                    {
-                                      class: "kcu-svg-crosshair-label",
-                                      x: Math.min(detail.image_width - 140, actionMarker.value.x + 14),
-                                      y: Math.max(14, actionMarker.value.y - 10),
-                                    },
-                                    `${actionMarker.value.action}${actionMarker.value.ref ? ` ${actionMarker.value.ref}` : ""} (${actionMarker.value.outcome})`,
-                                  ),
-                                ],
-                              )
-                            : null,
-                        ],
-                      ),
-                    ],
-                  ),
-                  imageLoadFailed.value
-                    ? h("div", { class: "kcu-banner kcu-banner-warn" }, t("deck.imageLoadError"))
-                    : null,
-                ])
-              : h("div", { class: "kcu-empty-card", "data-test": "kcu-semantic-card" }, [
-                  h("div", { class: "kcu-empty-title" }, t("deck.semanticOnlyTitle")),
-                  h("p", { class: "kcu-empty-hint" }, t("deck.semanticOnlyHint")),
-                  h("div", { class: "kcu-semantic-meta" }, [
-                    h("span", { class: "kcu-kpi" }, formatCoordRect(detail.rect)),
-                    detail.capture_method
-                      ? h("span", { class: "kcu-kpi" }, String(detail.capture_method))
-                      : null,
-                  ]),
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      class: "kcu-btn kcu-btn-sm kcu-btn-primary",
-                      "data-test": "kcu-capture-frame-btn",
-                      disabled: trippedValue.value || !supportedValue.value || store.state.loadingObserve,
-                      onClick: captureFrameForSelectedState,
-                    },
-                    t("deck.captureFrame"),
-                  ),
-                ]),
-          el
-            ? h("div", { class: "kcu-selected-strip", "data-test": "kcu-selected-element" }, [
-                h("div", { class: "kcu-selected-head" }, [
-                  h(
-                    "span",
-                    { class: "kcu-selected-title" },
-                    `${t("deck.selectedElementTitle")}: ${el.ref} · ${el.role}${el.name ? ` · ${el.name}` : ""}`,
-                  ),
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      class: "kcu-btn kcu-btn-xs kcu-btn-ghost",
-                      onClick: () => store.setSelectedElement(null),
-                    },
-                    t("deck.clearSelection"),
-                  ),
-                ]),
-                h("div", { class: "kcu-selected-grid" }, [
-                  h("span", { class: "kcu-kpi" }, `screen: ${formatCoordRect(el.rect)}`),
-                  el.image_rect
-                    ? h("span", { class: "kcu-kpi" }, `image: ${formatCoordRect(el.image_rect)}`)
-                    : null,
-                  el.automation_id ? h("span", { class: "kcu-kpi" }, `id: ${el.automation_id}`) : null,
-                  el.capabilities && el.capabilities.length > 0
-                    ? h("span", { class: "kcu-kpi" }, el.capabilities.join(", "))
-                    : null,
-                  el.value_preview
-                    ? h("span", { class: "kcu-kpi" }, `val: ${el.value_preview}`)
-                    : null,
-                ]),
-              ])
-            : null,
-        ],
-      )
-    }
-
-    function renderInspectorPane() {
-      const detail = selectedState.value
-      const totalEl = allElements.value.length
-      const matchedEl = filteredElements.value.length
-
-      return h(
-        "section",
-        { class: "kcu-inspector-pane", "data-test": "kcu-deck-inspector-pane" },
-        [
-          h("div", { class: "kcu-card kcu-history-card", "data-test": "kcu-state-history" }, [
-            h("div", { class: "kcu-pane-head" }, [
-              h("h2", { class: "kcu-pane-title" }, t("deck.stateHistoryTitle")),
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "kcu-btn kcu-btn-xs kcu-btn-secondary",
-                  disabled: store.state.loadingStates,
-                  onClick: () => void store.fetchStates(),
-                },
-                t("deck.refreshStates"),
-              ),
-            ]),
-            store.state.states.length === 0
-              ? h("p", { class: "kcu-empty-inline" }, t("deck.noStates"))
-              : h(
-                  "div",
-                  { class: "kcu-state-pills" },
-                  store.state.states.map((summary) => {
-                    const active = store.state.selectedStateId === summary.state_id
-                    return h(
-                      "button",
-                      {
-                        key: summary.state_id,
-                        type: "button",
-                        class: active ? "kcu-state-pill is-active" : "kcu-state-pill",
-                        "data-test": `kcu-state-pill-${summary.state_id}`,
-                        onClick: () => void store.selectState(summary.state_id),
-                      },
-                      `${summary.state_id} · e${summary.epoch} · ${summary.element_count}${summary.has_image ? ` · ${t("deck.frameTag")}` : ""}`,
-                    )
-                  }),
-                ),
-          ]),
-          h("div", { class: "kcu-card kcu-elements-card", "data-test": "kcu-element-inspector" }, [
-            h("div", { class: "kcu-pane-head" }, [
-              h(
-                "h2",
-                { class: "kcu-pane-title" },
-                t("deck.elementsTitle", { matched: matchedEl, total: totalEl }),
-              ),
-            ]),
-            h("input", {
-              type: "search",
-              class: "kcu-input",
-              "data-test": "kcu-element-filter",
-              value: elementFilter.value,
-              placeholder: t("deck.filterPlaceholder"),
-              disabled: !detail,
-              onInput: onFilterInput,
-            }),
-            h("div", { class: "kcu-table-scroll" }, [
-              filteredElements.value.length === 0
-                ? h("p", { class: "kcu-empty-inline" }, t("deck.noElements"))
-                : h("table", { key: detail.state_id, class: "kcu-table", "data-test": "kcu-element-table" }, [
-                    h("thead", null, [
-                      h("tr", null, [
-                        h("th", null, t("deck.colRef")),
-                        h("th", null, t("deck.colRole")),
-                        h("th", null, t("deck.colName")),
-                        h("th", null, t("deck.colCaps")),
-                        h("th", null, t("deck.colRect")),
-                      ]),
-                    ]),
-                    h(
-                      "tbody",
-                      null,
-                      filteredElements.value.map((el) => {
-                        const isSelected = store.state.selectedElementRef === el.ref
-                        const isHovered = store.state.hoveredElementRef === el.ref
-                        const rowCls = [
-                          "kcu-el-row",
-                          isSelected ? "is-selected" : "",
-                          isHovered ? "is-hovered" : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" ")
-                        const flags = []
-                        if (el.focused) flags.push(t("deck.tagFocused"))
-                        if (!el.enabled) flags.push(t("deck.tagDisabled"))
-                        if (el.truncated) flags.push(t("deck.tagTruncated"))
-                        const indentPx = Math.min(48, Math.max(0, (Number(el.depth) || 0) * 10))
-                        return h(
-                          "tr",
-                          {
-                            key: el.ref,
-                            class: rowCls,
-                            "data-ref": el.ref,
-                            onMouseenter: () => store.setHoveredElement(el.ref),
-                            onMouseleave: () => store.setHoveredElement(null),
-                            onClick: () => store.setSelectedElement(el.ref),
-                          },
-                          [
-                            h(
-                              "td",
-                              {
-                                class: "kcu-mono-cell",
-                                style: indentPx > 0 ? { paddingLeft: `${8 + indentPx}px` } : null,
-                              },
-                              el.ref,
-                            ),
-                            h("td", null, [
-                              h("span", null, el.role || "--"),
-                              flags.length > 0
-                                ? h("span", { class: "kcu-inline-flags" }, ` [${flags.join(", ")}]`)
-                                : null,
-                            ]),
-                            h("td", { class: "kcu-name-cell" }, [
-                              h("div", { class: "kcu-el-name" }, el.name || "(unnamed)"),
-                              el.automation_id
-                                ? h("div", { class: "kcu-el-sub" }, el.automation_id)
-                                : null,
-                              el.value_preview
-                                ? h("div", { class: "kcu-el-sub" }, el.value_preview)
-                                : null,
-                            ]),
-                            h(
-                              "td",
-                              { class: "kcu-caps-cell" },
-                              Array.isArray(el.capabilities) && el.capabilities.length > 0
-                                ? el.capabilities.join(", ")
-                                : "--",
-                            ),
-                            h("td", { class: "kcu-mono-cell" }, formatCoordRect(el.rect)),
-                          ],
-                        )
-                      }),
-                    ),
-                  ]),
-            ]),
-          ]),
-          h("div", { class: "kcu-card kcu-audit-card", "data-test": "kcu-audit-log" }, [
-            h("div", { class: "kcu-pane-head" }, [
-              h("h2", { class: "kcu-pane-title" }, t("deck.auditTitle")),
-            ]),
-            h("div", { class: "kcu-table-scroll kcu-audit-scroll" }, [
-              store.state.audit.length === 0
-                ? h("p", { class: "kcu-empty-inline" }, t("deck.noAudit"))
-                : h("table", { class: "kcu-table" }, [
-                    h("thead", null, [
-                      h("tr", null, [
-                        h("th", null, t("deck.colTime")),
-                        h("th", null, t("deck.colActor")),
-                        h("th", null, t("deck.colEvent")),
-                        h("th", null, t("deck.colTarget")),
-                        h("th", null, t("deck.colSummary")),
-                        h("th", null, t("deck.colOutcome")),
-                      ]),
-                    ]),
-                    h(
-                      "tbody",
-                      null,
-                      store.state.audit.slice(0, 30).map((entry) =>
-                        h("tr", { key: entry.id }, [
-                          h("td", { class: "kcu-mono-cell" }, formatTimestamp(entry.timestamp, locale.value)),
-                          h("td", null, entry.actor || "--"),
-                          h("td", null, t(`event.${entry.event}`)),
-                          h("td", { class: "kcu-target-cell" }, entry.target_title || "--"),
-                          h("td", { class: "kcu-summary-cell" }, entry.summary || "--"),
-                          h("td", null, [
-                            h(
-                              "span",
-                              { class: `kcu-outcome-pill kcu-tone-${outcomeTone(entry.outcome)}` },
-                              t(`outcome.${entry.outcome}`),
-                            ),
-                          ]),
-                        ]),
-                      ),
-                    ),
-                  ]),
-            ]),
-          ]),
-        ],
-      )
-    }
-
     return () =>
       h("div", { class: "kcu-deck", "data-test": "kcu-deck-root" }, [
         renderPolicyStrip(),
         renderTargetToolbar(),
         h("div", { class: "kcu-deck-stage", "data-test": "kcu-deck-stage" }, [
-          renderVisualPane(),
-          renderInspectorPane(),
+          renderStagePane({
+            store, t, selectedState, selectedElement, svgBoxes, actionMarker,
+            frameUrl, imageLoadFailed, trippedValue, supportedValue, captureFrameForSelectedState,
+          }),
+          renderInspectorPane({
+            store, t, locale, selectedState, allElements, filteredElements, elementFilter, onFilterInput,
+          }),
         ]),
       ])
   },

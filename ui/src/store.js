@@ -37,6 +37,7 @@ export function createCuStore(kt) {
     states: [],
     audit: [],
     selectedState: null,
+    pendingStateId: null,
     get selectedStateId() {
       return this.selectedState?.state_id ?? null
     },
@@ -408,12 +409,13 @@ export function createCuStore(kt) {
     const opts = options && typeof options === "object" ? options : {}
     if (state.disposed) return { ok: false, error: "Store disposed" }
     const reqSeq = ++selectStateSeq
-    selectionPending = Boolean(stateId)
-    if (!stateId) {
+    const targetId = stateId ? String(stateId) : null
+    state.pendingStateId = targetId
+    selectionPending = Boolean(targetId)
+    if (!targetId) {
       displayState(null)
       return { ok: true, data: null }
     }
-    const targetId = String(stateId)
     try {
       const resp = await kt.api.get(`/state/${encodeURIComponent(targetId)}`)
       if (state.disposed || reqSeq !== selectStateSeq) {
@@ -433,7 +435,10 @@ export function createCuStore(kt) {
       }
       return { ok: false, error: msg }
     } finally {
-      if (reqSeq === selectStateSeq) selectionPending = false
+      if (reqSeq === selectStateSeq) {
+        state.pendingStateId = null
+        selectionPending = false
+      }
     }
   }
 
@@ -510,6 +515,7 @@ export function createCuStore(kt) {
       payload.hwnd = Number(matchedRoot.hwnd)
     }
     const reqSeq = ++selectStateSeq
+    state.pendingStateId = null
     selectionPending = true
     state.loadingObserve = true
     try {
@@ -678,6 +684,7 @@ export function createCuStore(kt) {
   function dispose() {
     if (state.disposed) return
     state.disposed = true
+    state.pendingStateId = null
     state.popoverOpen = false
     state.deckOpenCount = 0
     state.settingsOpenCount = 0

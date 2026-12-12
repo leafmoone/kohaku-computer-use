@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -107,19 +108,29 @@ def discover_cdp_pages(ports: Sequence[int], blocked_urls: set[tuple[str, str, i
 
 
 def browser_path() -> str:
+    """Prefer an explicit host setting, then per-user and machine installs, then PATH."""
+    if override := os.getenv('KT_CDP_BROWSER_PATH'):
+        target = Path(override).expanduser()
+        if not target.is_absolute() or not target.is_file():
+            raise CDPError('invalid_KT_CDP_BROWSER_PATH')
+        return str(target)
     if sys.platform == 'win32':
         import winreg
 
-        for exe in ('msedge.exe', 'chrome.exe'):
-            for access in (winreg.KEY_READ, winreg.KEY_READ | winreg.KEY_WOW64_32KEY):
-                try:
-                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                                        rf'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}', 0, access) as key:
-                        path, _ = winreg.QueryValueEx(key, None)
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for exe in ('msedge.exe', 'chrome.exe', 'chromium.exe'):
+                location = rf'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}'
+                for access in (winreg.KEY_READ, winreg.KEY_READ | winreg.KEY_WOW64_32KEY):
+                    try:
+                        with winreg.OpenKey(hive, location, 0, access) as key:
+                            path, _ = winreg.QueryValueEx(key, None)
+                    except FileNotFoundError:
+                        continue
                     if Path(path).is_file():
                         return path
-                except FileNotFoundError:
-                    continue
+    for name in ('msedge', 'chrome', 'chromium', 'chromium-browser', 'google-chrome', 'microsoft-edge'):
+        if found := shutil.which(name):
+            return found
     raise CDPError('cdp_browser_not_found')
 
 
@@ -180,9 +191,16 @@ function describe(el) {
     (!edit && !output ? el.innerText || (el.matches('input') ? el.value : '') : ''), 120);
   const value_preview = secret ? '' : shorten(edit || output ? el.value ?? el.innerText : '', 240);
   const enabled = !el.matches(':disabled') && el.getAttribute('aria-disabled') !== 'true';
-  return {role,name,value_preview,rect,enabled,focused:document.activeElement===el,
+  const row = {role,name,value_preview,rect,enabled,focused:document.activeElement===el,
     automation_id:el.id,depth:0,truncated:false,image_rect:null,
     capabilities:!enabled || output ? [] : edit ? ['set_text','click'] : ['click','invoke']};
+  if (el.matches('input[type=checkbox],input[type=radio]')) {
+    row.checked_state = el.indeterminate ? 'mixed' : el.checked ? 'checked' : 'unchecked';
+  } else if (el.matches('[role=checkbox],[role=switch],[role=menuitemcheckbox],[role=radio]')) {
+    const state = el.getAttribute('aria-checked');
+    row.checked_state = state === 'mixed' ? 'mixed' : state === 'true' ? 'checked' : state === 'false' ? 'unchecked' : 'unknown';
+  }
+  return row;
 }
 function entries(limit) {
   const rows = [];

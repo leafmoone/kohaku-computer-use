@@ -34,6 +34,8 @@ def element_text(row: ElementItem) -> str:
         fields.append(quote(row['name'], 100))
     if row['value_preview'] and row['value_preview'] != row['name']:
         fields.append(f'val={quote(row["value_preview"], 170)}')
+    if 'checked_state' in row:
+        fields.append(row['checked_state'])
     if row['capabilities']:
         actions = {'value': 'set_text', 'selection_item': 'select', 'expand_collapse': 'expand,collapse'}
         fields.append('[' + ','.join(actions.get(capability, capability) for capability in row['capabilities']) + ']')
@@ -85,7 +87,7 @@ def changes(before: StateDetail, after: StateDetail) -> list[str]:
         matches = remaining[element_key(row)]
         if not matches:
             lines.append('+ ' + element_text(row))
-        elif any(matches[0][key] != row[key] for key in ('name', 'value_preview', 'enabled', 'focused')):
+        elif any(matches[0].get(key) != row.get(key) for key in ('name', 'value_preview', 'enabled', 'focused', 'checked_state')):
             lines.append('~ ' + element_text(row))
         if matches:
             matches.popleft()

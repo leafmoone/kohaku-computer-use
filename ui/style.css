@@ -1007,6 +1007,11 @@ html.dark .kcu-badge-cdp {
   font-weight: 600;
 }
 
+.kcu-state-pill.is-pending {
+  border-style: dashed;
+  cursor: progress;
+}
+
 /* Tables (Elements + Audit Log) */
 .kcu-table-scroll {
   max-height: 290px;
@@ -1042,6 +1047,25 @@ html.dark .kcu-badge-cdp {
   padding: 6px 8px;
   border-bottom: 1px solid var(--kcu-border);
   vertical-align: top;
+}
+
+.kcu-element-ref {
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--kcu-accent);
+  background: transparent;
+  cursor: pointer;
+}
+
+.kcu-element-ref:focus-visible {
+  outline: 2px solid var(--kcu-accent);
+  outline-offset: 2px;
+}
+
+.kcu-checked-state {
+  margin-inline-start: 4px;
+  padding: 1px 5px;
 }
 
 .kcu-el-row {

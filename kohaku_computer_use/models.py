@@ -60,6 +60,7 @@ class ElementItem(TypedDict):
     name: str
     automation_id: str
     value_preview: str
+    checked_state: NotRequired[Literal['checked', 'unchecked', 'mixed', 'unknown']]
     rect: Rect
     image_rect: Rect | None
     enabled: bool
@@ -227,24 +228,6 @@ class WorkerSnapshot(TypedDict):
     image_width: int | None
     image_height: int | None
     capture_method: str | None
-
-
-class WorkerReply(TypedDict):
-    id: int
-    result: NotRequired[list[WorkerRoot] | WorkerRoot | WorkerSnapshot | list[ActionReport]]
-    error: NotRequired[str]
-
-
-class HotkeyRegistered(TypedDict):
-    event: Literal['hotkey_registration']
-    hotkey: str
-    registered: bool
-    error: NotRequired[int]
-
-
-class HotkeyPanic(TypedDict):
-    event: Literal['hotkey_panic']
-    hotkey: str
 
 
 @dataclass(frozen=True, slots=True)

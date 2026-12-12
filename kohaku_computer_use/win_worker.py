@@ -581,12 +581,18 @@ class Automation:
         elif not password and (interface := patterns.get('text')):
             document = interface.DocumentRange
             value = (document.GetText(240) or '') if document else ''
-        return {'ref': f'@e{index}', 'role': self.label(element), 'name': (element.CurrentName or '')[:240],
+        role = self.label(element)
+        row = {'ref': f'@e{index}', 'role': role, 'name': (element.CurrentName or '')[:240],
                 'automation_id': (element.CurrentAutomationId or '')[:256], 'value_preview': value[:240],
                 'rect': make_rect(rect.left, rect.top, rect.right, rect.bottom), 'image_rect': None,
                 'enabled': bool(element.CurrentIsEnabled), 'focused': bool(element.CurrentHasKeyboardFocus),
                 'capabilities': capabilities, 'depth': depth, 'truncated': truncated,
                 'runtime_id': self.runtime_id(element)}
+        if toggle := patterns.get('toggle'):
+            row['checked_state'] = {0: 'unchecked', 1: 'checked', 2: 'mixed'}.get(toggle.CurrentToggleState, 'unknown')
+        elif role.casefold() in ('checkbox', 'switch', 'togglebutton'):
+            row['checked_state'] = 'unknown'
+        return row
 
     def checked_root(self, request):
         expected = request['identity']
@@ -596,6 +602,16 @@ class Automation:
         if matches_patterns(root, request.get('denylist_patterns', [])):
             raise WorkerError('denylisted_target')
         return root
+
+    def ancestors(self, element):
+        """Include the hit element. Natural exhaustion is distinct from an unverified chain."""
+        for _ in range(64):
+            if not element:
+                return
+            yield element
+            element = self.uia.RawViewWalker.GetParentElement(element)
+        if element:
+            raise WorkerError('element_ancestry_unverified')
 
     def authorize_live(self, request, root, action, element):
         approved_title = request['approved_title']
@@ -607,16 +623,11 @@ class Automation:
             return
         if action['action'] == 'key' and risky_chord(action['key']):
             raise WorkerError('one_time_approval_required')
-        examined = element
-        for _ in range(64):
-            if not examined:
-                return
+        for examined in self.ancestors(element):
             if destructive_control(self.label(examined), examined.CurrentName or ''):
                 raise WorkerError('live_target_requires_confirmation')
             if examined.CurrentNativeWindowHandle == root['hwnd']:
                 return
-            examined = self.uia.RawViewWalker.GetParentElement(examined)
-        raise WorkerError('element_ancestry_unverified')
 
     def find(self, root_element, stored, limit):
         choices = []
@@ -731,18 +742,10 @@ class Automation:
             if not no_activate:
                 raise WorkerError('occluded_target')
             element = target
-        if target and not no_activate:
-            candidate = element
-            for _ in range(64):
-                if not candidate:
-                    break
-                if self.uia.CompareElements(candidate, target):
-                    break
-                candidate = self.uia.RawViewWalker.GetParentElement(candidate)
-            else:
-                candidate = None
-            if not candidate:
-                raise WorkerError('occluded_target')
+        if target and not no_activate and not any(
+            self.uia.CompareElements(node, target) for node in self.ancestors(element)
+        ):
+            raise WorkerError('occluded_target')
         if not no_activate and self.native.foreground() != hwnd:
             raise WorkerError('foreground_not_verified')
         return current, element
@@ -750,13 +753,9 @@ class Automation:
     def focus_point(self, root, element):
         if not element or element.CurrentProcessId != root['pid']:
             raise WorkerError('target_focus_not_verified')
-        current = element
-        for _ in range(64):
-            if not current:
-                break
+        for current in self.ancestors(element):
             if current.CurrentNativeWindowHandle == root['hwnd']:
                 return self.point(element, {}, root)
-            current = self.uia.RawViewWalker.GetParentElement(current)
         raise WorkerError('target_focus_not_verified')
 
     def prepare_foreground(self, request, root, element, action):
