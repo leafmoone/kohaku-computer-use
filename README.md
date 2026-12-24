@@ -1,5 +1,7 @@
 # kohaku-computer-use
 
+> **Archived / Unmaintained (2026-12-24):** KohakuTerrarium now provides native built-in computer-use support (`computer` plugin with `computer_look` and `computer_do`, including isolated Docker/WSL Linux desktops, Android emulators, and background Windows program control). This extension is no longer maintained and will not be updated for KohakuTerrarium's separate node-process architecture (`ui.node`). The repository remains available for reference.
+
 `kohaku-computer-use` adds state-scoped Windows UI Automation and guarded desktop control to a local KohakuTerrarium 2.2.3+ runtime. It reads native UI Automation trees and local Chrome DevTools Protocol (CDP) pages, with optional PNG capture and physical input only when needed.
 
 ## Install
